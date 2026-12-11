@@ -6,10 +6,13 @@ workflow sets it). Each test downloads a few seconds of a short public video.
 from __future__ import annotations
 
 import os
+import sys
 
 import pytest
 
-from easyremix import downloader
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from easyremix import downloader  # noqa: E402
 
 pytestmark = pytest.mark.skipif(os.environ.get("EASYREMIX_ONLINE") != "1",
                                 reason="online test (set EASYREMIX_ONLINE=1)")

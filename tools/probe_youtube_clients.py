@@ -13,18 +13,29 @@ import yt_dlp
 sys.path.insert(0, ".")
 from easyremix.tools import deno_path  # noqa: E402
 
-VIDEOS = ["https://www.youtube.com/watch?v=jNQXAC9IVRw", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
-CLIENT_SETS = [None, ["tv_samsung"], ["visionos"], ["tv_simply"], ["tv"], ["web_embedded"], ["mweb"],
-               ["web_safari"], ["android_vr"], ["ios"], ["web"], ["tv_downgraded"]]
+IDS = ["jNQXAC9IVRw", "IWGnnE0S0I0", "dQw4w9WgXcQ", "9bZkp7q19f0", "BaW_jenozKc", "aqz-KE-bpKQ"]
+VIDEOS = [f"https://www.youtube.com/watch?v={i}" for i in IDS]
+# (label, youtube extractor args)
+CLIENT_SETS = [
+    ("default", {}),
+    ("tv_samsung", {"player_client": ["tv_samsung"]}),
+    ("visionos", {"player_client": ["visionos"]}),
+    ("web_embedded", {"player_client": ["web_embedded"]}),
+    ("web_safari", {"player_client": ["web_safari"]}),
+    ("mweb", {"player_client": ["mweb"]}),
+    ("android_vr", {"player_client": ["android_vr"]}),
+    ("tv_downgraded", {"player_client": ["tv_downgraded"]}),
+    ("skip webpage", {"player_skip": ["webpage", "configs"]}),
+]
 
 
-def probe(url, clients):
+def probe(url, args):
     opts = {"quiet": True, "no_warnings": True, "skip_download": True}
     deno = deno_path()
     if deno:
         opts["js_runtimes"] = {"deno": {"path": deno}}
-    if clients:
-        opts["extractor_args"] = {"youtube": {"player_client": clients}}
+    if args:
+        opts["extractor_args"] = {"youtube": args}
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
@@ -39,8 +50,17 @@ def probe(url, clients):
 def main():
     print("yt-dlp", yt_dlp.version.__version__, "deno", deno_path())
     for url in VIDEOS:
-        for clients in CLIENT_SETS:
-            print(f"{url[-11:]} {','.join(clients) if clients else 'default':15s} {probe(url, clients)}", flush=True)
+        for label, args in CLIENT_SETS:
+            print(f"{url[-11:]} {label:15s} {probe(url, args)}", flush=True)
+    import time
+
+    time.sleep(30)
+    print("after a 30 s pause:", flush=True)
+    for url in VIDEOS[:2]:
+        print(f"{url[-11:]} {'default':15s} {probe(url, {})}", flush=True)
+    for url in ("https://www.youtube.com/embed/jNQXAC9IVRw", "https://music.youtube.com/watch?v=jNQXAC9IVRw",
+                "https://www.youtube.com/shorts/jNQXAC9IVRw"):
+        print(f"{url:50s} {probe(url, {})}", flush=True)
 
 
 if __name__ == "__main__":

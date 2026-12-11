@@ -41,6 +41,17 @@ _PERMANENT = ("unsupported url", "private video", "video unavailable", "is not a
               "unexpected response from webpage", "impersonat")
 
 
+# YouTube's "Sign in to confirm you're not a bot" check is decided per player (client): on a
+# flagged network one client is refused while another still gets the video. Before the user is
+# asked to sign in, these player sets are tried in turn (yt-dlp's own default comes first).
+YT_FALLBACK_CLIENTS = [
+    ["tv_simply"],
+    ["web_embedded"],
+    ["mweb"],
+    ["tv", "web_safari"],
+]
+
+
 class DownloadCancelled(RuntimeError):
     """The user pressed Cancel."""
 
@@ -107,6 +118,19 @@ def is_retryable(message: str) -> bool:
     return not any(p in low for p in _PERMANENT)
 
 
+def is_bot_check(message: str) -> bool:
+    """YouTube's "Sign in to confirm you're not a bot" (not the age check)."""
+    low = message.lower()
+    return "not a bot" in low or "sign in to confirm you" in low and "age" not in low
+
+
+def is_youtube(url: str) -> bool:
+    import re
+
+    return bool(re.match(r"https?://([\w-]+\.)*(youtube\.com|youtu\.be|youtube-nocookie\.com)(/|$|\?)",
+                         url or "", re.IGNORECASE))
+
+
 class _QuietLogger:
     def __init__(self, on_log: Callable[[str], None] | None, check_cancel: Callable[[], None] = lambda: None):
         self.on_log = on_log
@@ -120,7 +144,11 @@ class _QuietLogger:
     def info(self, msg):
         self.debug(msg)
 
+    login_expired = False  # yt-dlp said the saved YouTube sign-in no longer works
+
     def warning(self, msg):
+        if "cookies are no longer valid" in msg:
+            self.login_expired = True
         if self.on_log:
             self.on_log("Warning: " + msg)
 
@@ -248,6 +276,14 @@ def download(
         # Re-encode audio to AAC so the mp4 plays everywhere (Windows player etc.).
         opts["postprocessor_args"] = {"merger": ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]}
 
+    # other YouTube players to try when YouTube asks to confirm "you're not a bot"
+    signed_in = bool(opts.get("cookiefile"))
+    logger = opts["logger"]
+    fallbacks = list(YT_FALLBACK_CLIENTS) if is_youtube(url) else []
+    if signed_in and fallbacks:
+        fallbacks.insert(0, None)  # first: the same player without the (refused) sign-in
+    steps = len(fallbacks)
+    first_bot_message = None
     attempt = 0
     while True:
         try:
@@ -269,8 +305,24 @@ def download(
                 _remove_partial(out_dir, result.get("id"))
                 raise DownloadCancelled("Download cancelled.") from None
             message = str(exc)
+            if is_bot_check(message):
+                first_bot_message = first_bot_message or message
+                if fallbacks:
+                    clients = fallbacks.pop(0)
+                    tried = steps - len(fallbacks)
+                    if on_log:
+                        on_log(f"YouTube asked to confirm you're not a bot - trying another way ({tried}/{steps})...")
+                    if on_progress:
+                        on_progress(0.0, f"YouTube bot check - trying another way ({tried}/{steps})")
+                    # the sign-in did not help (expired or flagged), so the other ways run without it
+                    opts.pop("cookiefile", None)
+                    if clients:
+                        opts["extractor_args"] = {"youtube": {"player_client": clients}}
+                    continue
+                message = first_bot_message
             if attempt >= resume_attempts or not is_retryable(message):
-                raise DownloadFailed(friendly_error(message), resumable=is_retryable(message)) from None
+                raise DownloadFailed.from_message(message, signed_in=signed_in,
+                                                  login_expired=logger.login_expired)
             wait = RESUME_WAITS[min(attempt, len(RESUME_WAITS) - 1)]
             attempt += 1
             if on_log:
@@ -311,39 +363,77 @@ def _convert_to_mp3(path: str, on_progress: Callable[[float, str], None] | None)
 
 
 class DownloadFailed(RuntimeError):
-    """Download error; ``resumable`` means pressing Resume later can continue it."""
+    """Download error.
 
-    def __init__(self, message: str, resumable: bool):
+    ``resumable``: pressing Resume later can continue it. ``needs_login``: YouTube wants a
+    signed-in user (the app offers to sign in). ``hint`` is the short explanation for people,
+    ``details`` the original yt-dlp message.
+    """
+
+    def __init__(self, message: str, resumable: bool, needs_login: bool = False, hint: str = "",
+                 details: str = ""):
         super().__init__(message)
         self.resumable = resumable
+        self.needs_login = needs_login
+        self.hint = hint or message
+        self.details = details
+
+    @classmethod
+    def from_message(cls, message: str, signed_in: bool = False, login_expired: bool = False) -> "DownloadFailed":
+        details = message.replace("ERROR: ", "").strip()
+        hint = _hint(details, signed_in)
+        if login_expired and (is_bot_check(message) or "age" in message.lower()):
+            hint = _hint("cookies are no longer valid")
+        text = f"{hint}\n\nDetails: {details}" if hint else details
+        return cls(text, resumable=is_retryable(message),
+                   needs_login=(is_bot_check(message) or login_expired) and not tools.IS_ANDROID,
+                   hint=hint or details, details=details)
 
 
-def friendly_error(msg: str) -> str:
+def friendly_error(msg: str, signed_in: bool = False) -> str:
     msg = msg.replace("ERROR: ", "").strip()
+    hint = _hint(msg, signed_in)
+    return f"{hint}\n\nDetails: {msg}" if hint else msg
+
+
+def _hint(msg: str, signed_in: bool = False) -> str:
+    """A short explanation of a yt-dlp error message for people, or "" if there is none."""
     low = msg.lower()
-    if "sign in to confirm" in low or ("age" in low and "restrict" in low):
-        hint = ("YouTube wants to check that you are not a bot. This happens on some networks and VPNs. "
-                "Try again later or turn the VPN off." if tools.IS_ANDROID else
-                "YouTube wants to check that you are not a bot. Sign in to YouTube once "
-                "(Options -> YouTube account -> Sign in) and try again.")
-    elif any(k in low for k in ("timed out", "503", "502", "connection", "fragment", "incompleteread",
-                                 "getaddrinfo", "network")):
-        hint = ("The connection kept dropping, so the download was paused. Nothing broken was saved: "
+    if "cookies are no longer valid" in low:
+        return ("Your YouTube sign-in in EasyRemix has expired. Sign in again "
+                "(Options -> YouTube account -> Sign in again) and try once more.")
+    if is_bot_check(msg):
+        if tools.IS_ANDROID:
+            return ("YouTube wants to check that you are not a bot. This happens on some networks and VPNs. "
+                    "Try again later, or turn the VPN off / switch between Wi-Fi and mobile data.")
+        if signed_in:
+            return ("YouTube still wants to check that you are not a bot, even with your sign-in. "
+                    "The saved sign-in has probably expired: Options -> YouTube account -> Sign in again. "
+                    "Turning a VPN off also helps.")
+        return ("YouTube wants to check that you are not a bot. This happens on some networks and VPNs; "
+                "EasyRemix already tried every other way. Sign in to YouTube once "
+                "(Options -> YouTube account -> Sign in) and the download works.")
+    if "age" in low and "restrict" in low or "confirm your age" in low:
+        if signed_in:
+            return "This video is age-restricted and your YouTube account can't watch it (it must be 18+)."
+        return ("This video is age-restricted. Sign in to YouTube once (Options -> YouTube account -> "
+                "Sign in) with an adult account and try again.")
+    if any(k in low for k in ("timed out", "503", "502", "connection", "fragment", "incompleteread",
+                              "getaddrinfo", "network")):
+        return ("The connection kept dropping, so the download was paused. Nothing broken was saved: "
                 "the downloaded part is kept. Press 'Resume' when the connection is better.")
-    elif "403" in low:
-        hint = ("YouTube refused the download (HTTP 403). This happens on VPN/cloud networks or when "
-                "YouTube changes something. Try again later, without a VPN, or sign in to YouTube (Options).")
-    elif "unexpected response from webpage" in low or "impersonat" in low:
-        hint = ("The site refused to talk to EasyRemix (it only answers real browsers). "
+    if "403" in low:
+        return ("The site refused the download (HTTP 403). This happens on VPN/cloud networks or when "
+                "the site changes something. Try again later or without a VPN.")
+    if "unexpected response from webpage" in low or "impersonat" in low:
+        return ("The site refused to talk to EasyRemix (it only answers real browsers). "
                 "Update EasyRemix to the latest version; if it still happens, the site changed "
                 "something and a newer version is needed.")
-    elif "unsupported url" in low:
-        hint = "This link is not supported. Check that it is a full video link."
-    elif "private video" in low or "unavailable" in low:
-        hint = "The video is private, deleted or not available in your country."
-    elif "could not copy" in low and "cookie" in low:
-        hint = ("The browser keeps its cookie file locked while it runs. "
+    if "unsupported url" in low:
+        return "This link is not supported. Check that it is a full video link."
+    if "private video" in low or "unavailable" in low:
+        return "The video is private, deleted or not available in your country."
+    if "could not copy" in low and "cookie" in low:
+        return ("The browser keeps its cookie file locked while it runs. "
                 "Use Options -> YouTube account -> Sign in instead.")
-    else:
-        return msg
-    return f"{hint}\n\nDetails: {msg}"
+    return ""
