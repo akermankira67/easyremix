@@ -1,0 +1,55 @@
+name: Online download check
+# Real downloads from YouTube and TikTok with the app's own download code, on Linux and
+# Windows. Cloud runners are often bot-checked by YouTube (like users on a VPN), so this also
+# shows whether EasyRemix gets past "Sign in to confirm you're not a bot" without an account.
+# Informational: sites change and block cloud IPs, so a red run here does not block releases.
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "easyremix/downloader.py"
+      - "requirements.txt"
+      - "tests/test_online_downloads.py"
+      - "tools/probe_youtube_clients.py"
+      - ".github/workflows/online-check.yml"
+  schedule:
+    - cron: "17 5 * * 1"  # every Monday: notice when YouTube/TikTok change something
+  workflow_dispatch:
+
+env:
+  DENO_VERSION: v2.5.6
+
+jobs:
+  online:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pytest
+
+      - name: Download deno (JavaScript runtime used by yt-dlp for YouTube)
+        shell: bash
+        run: |
+          mkdir -p bin
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            curl -fsSL -o deno.zip "https://github.com/denoland/deno/releases/download/$DENO_VERSION/deno-x86_64-pc-windows-msvc.zip"
+          else
+            curl -fsSL -o deno.zip "https://github.com/denoland/deno/releases/download/$DENO_VERSION/deno-x86_64-unknown-linux-gnu.zip"
+          fi
+          unzip -o deno.zip -d bin && rm deno.zip
+          chmod +x bin/deno* || true
+
+      - name: Which YouTube player clients pass the bot check here
+        run: python tools/probe_youtube_clients.py
+
+      - name: Real downloads (YouTube + TikTok, video + audio)
+        env:
+          EASYREMIX_ONLINE: "1"
+        run: pytest -v -rA tests/test_online_downloads.py
