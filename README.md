@@ -14,11 +14,16 @@ A friendly app for Windows, Linux and Android with two tabs:
      the messenger opens, and Ctrl+V in a chat sends it. Temporary copies are deleted
      automatically after a few hours.
 
-   **YouTube says "Sign in to confirm you're not a bot"?** Open *Options → YouTube account →
-   Sign in*. A separate browser window (Opera, Chrome, Edge, Brave or Vivaldi) opens; sign in
-   once and EasyRemix saves the login and closes the window. It uses its own browser profile, so
-   it works even while your normal browser is open (reading a running browser's cookie file
-   fails, because Chrome, Opera and Edge keep it locked). *Sign out* deletes the saved login.
+   **YouTube says "Sign in to confirm you're not a bot"?** On some networks (VPNs, some
+   internet providers, shared or cloud connections) YouTube refuses almost every video to
+   anyone who is not signed in. EasyRemix first tries two other ways by itself; if YouTube still
+   refuses, it asks *Sign in now?* in one window. Say yes and a separate browser window (Opera,
+   Chrome, Edge, Brave or Vivaldi) opens. Sign in once there: EasyRemix saves the login, closes
+   the window and starts the download again by itself. You can also do this any time
+   in *Options → YouTube account → Sign in*. EasyRemix uses its own browser profile, so this
+   works even while your normal browser is open (reading a running browser's cookie file fails,
+   because Chrome, Opera and Edge keep it locked). If the saved login expires, EasyRemix says so
+   and offers to sign in again. *Sign out* deletes the saved login.
 2. **Remix** a track:
    - **Key & BPM detection**, including the Camelot code DJs use (e.g. `8A` = A minor)
    - **Speed up / slow down**, either classic (pitch changes too, like a record player: *slowed*, *nightcore*) or time-stretch (tempo only)
@@ -142,6 +147,10 @@ To run the tests:
 ```bash
 pip install pytest && pytest -q tests
 ```
+
+The tests above work offline. `EASYREMIX_ONLINE=1 pytest -v tests/test_online_downloads.py`
+also downloads real YouTube and TikTok videos; the *Online download check* workflow runs it on
+Linux and Windows for every change to the downloader and every Monday.
 
 ## Project layout
 

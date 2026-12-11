@@ -251,7 +251,7 @@ def process(audio: np.ndarray, sr: int, s: RemixSettings, progress=None) -> np.n
     if (s.distortion_db > 0.1 or s.lofi_amount > 0.01 or s.chorus_mix > 0.01
             or s.echo_mix > 0.01 or s.reverb_mix > 0.01):
         # pad with silence so reverb/echo tails are not cut off
-        tail = int(sr * (2.5 if (s.reverb_mix > 0.01 or s.echo_mix > 0.01) else 0))
+        tail = int(sr * _tail_seconds(s))
         out = np.pad(out, ((0, 0), (0, tail)))
         out = _fx.effects(out, sr, s)
         if tail:
@@ -284,6 +284,18 @@ def process(audio: np.ndarray, sr: int, s: RemixSettings, progress=None) -> np.n
     return np.clip(out, -1.0, 1.0).astype(np.float32)
 
 
+def _tail_seconds(s: "RemixSettings") -> float:
+    """How long reverb / echo keep sounding after the music ends (at most 20 s)."""
+    if s.reverb_mix <= 0.01 and s.echo_mix <= 0.01:
+        return 0.0
+    tail = 2.5
+    if s.echo_mix > 0.01:
+        fb = min(max(s.echo_feedback, 0.01), 0.95)
+        # repeats fade by `fb` each `echo_delay`: time until they are 60 dB quieter
+        tail = max(tail, s.echo_delay * (np.log(1e-3) / np.log(fb) + 1))
+    return float(min(tail, 20.0))
+
+
 def _trim_tail(out: np.ndarray, audio_len: int) -> np.ndarray:
     """Keep the effect tail until it decays to near-silence."""
     tail = out[:, audio_len:]
@@ -291,7 +303,12 @@ def _trim_tail(out: np.ndarray, audio_len: int) -> np.ndarray:
         return out
     loud = np.where(np.abs(tail).max(axis=0) > 1e-3)[0]
     end = audio_len + (loud[-1] + 1 if len(loud) else 0)
-    return out[:, :end]
+    out = out[:, :end]
+    fade = min(2048, end - audio_len)  # ~50 ms: no click where the tail is cut
+    if fade > 1:
+        out = out.copy()
+        out[:, -fade:] *= np.linspace(1.0, 0.0, fade, dtype=out.dtype)
+    return out
 
 
 # ---------------------------------------------------------------- one-click presets

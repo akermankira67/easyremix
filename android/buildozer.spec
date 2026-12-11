@@ -25,6 +25,10 @@ fullscreen = 0
 android.permissions = INTERNET, ACCESS_NETWORK_STATE, WAKE_LOCK, READ_EXTERNAL_STORAGE, WRITE_EXTERNAL_STORAGE, READ_MEDIA_AUDIO, READ_MEDIA_VIDEO
 android.api = 35
 android.minapi = 24
+# Android only installs an update whose version code is higher. p4a's own code for "0.7"
+# (10247) would be lower than 0.69.52's (10246952), so build.sh sets it from __version__,
+# reading "0.7" as 0.70 (-> 10247000). This line is only the fallback.
+android.numeric_version = 10247000
 android.ndk = 28c
 android.ndk_api = 24
 android.archs = arm64-v8a

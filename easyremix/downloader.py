@@ -41,14 +41,15 @@ _PERMANENT = ("unsupported url", "private video", "video unavailable", "is not a
               "unexpected response from webpage", "impersonat")
 
 
-# YouTube's "Sign in to confirm you're not a bot" check is decided per player (client): on a
-# flagged network one client is refused while another still gets the video. Before the user is
-# asked to sign in, these player sets are tried in turn (yt-dlp's own default comes first).
+# YouTube's "Sign in to confirm you're not a bot" check: on a flagged network (VPN, some
+# providers, cloud servers) YouTube refuses most videos to every player, and only a signed-in
+# user gets them. Sometimes one player is still let through, so before the user is asked to
+# sign in two quick other ways are tried (yt-dlp's own default players come first). Measured on
+# GitHub's runners in Dec 2026: the default, web_safari and android_vr each reached videos the
+# others did not. ("web" is left out: as the first player it crashes in yt-dlp 2026.12.06.)
 YT_FALLBACK_CLIENTS = [
-    ["tv_simply"],
-    ["web_embedded"],
-    ["mweb"],
-    ["tv", "web_safari"],
+    ["web_safari"],
+    ["android_vr"],
 ]
 
 
@@ -119,9 +120,11 @@ def is_retryable(message: str) -> bool:
 
 
 def is_bot_check(message: str) -> bool:
-    """YouTube's "Sign in to confirm you're not a bot" (not the age check)."""
+    """YouTube's "Sign in to confirm you're not a bot / you're human" (not the age check)."""
     low = message.lower()
-    return "not a bot" in low or "sign in to confirm you" in low and "age" not in low
+    if "confirm your age" in low:
+        return False
+    return "not a bot" in low or "sign in to confirm you" in low
 
 
 def is_youtube(url: str) -> bool:
@@ -382,7 +385,7 @@ class DownloadFailed(RuntimeError):
     def from_message(cls, message: str, signed_in: bool = False, login_expired: bool = False) -> "DownloadFailed":
         details = message.replace("ERROR: ", "").strip()
         hint = _hint(details, signed_in)
-        if login_expired and (is_bot_check(message) or "age" in message.lower()):
+        if login_expired and (is_bot_check(message) or "confirm your age" in message.lower()):
             hint = _hint("cookies are no longer valid")
         text = f"{hint}\n\nDetails: {details}" if hint else details
         return cls(text, resumable=is_retryable(message),

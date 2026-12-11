@@ -95,7 +95,11 @@ def _windows_copy_file(path: str) -> bool:
     kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
     kernel32.GlobalLock.restype = ctypes.c_void_p
     kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
     user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
 
     files = (path + "\0\0").encode("utf-16-le")
     header = 20  # DROPFILES: pFiles(4) pt(8) fNC(4) fWide(4)
@@ -104,13 +108,20 @@ def _windows_copy_file(path: str) -> bool:
     if not handle:
         return False
     ptr = kernel32.GlobalLock(handle)
+    if not ptr:
+        kernel32.GlobalFree(handle)
+        return False
     ctypes.memmove(ptr, data, len(data))
     kernel32.GlobalUnlock(handle)
     if not user32.OpenClipboard(None):
+        kernel32.GlobalFree(handle)
         return False
     try:
         user32.EmptyClipboard()
-        return bool(user32.SetClipboardData(CF_HDROP, handle))
+        if user32.SetClipboardData(CF_HDROP, handle):
+            return True  # the clipboard owns the memory now
+        kernel32.GlobalFree(handle)
+        return False
     finally:
         user32.CloseClipboard()
 

@@ -125,3 +125,35 @@ def test_extract_audio_from_video(tmp_path):
     out = str(tmp_path / "a.mp3")
     audio_io.extract_audio(video, out)
     assert audio_io.load_audio(out).shape[1] > SR
+
+
+def test_bpm_of_very_short_clips_is_unknown_not_a_crash():
+    from easyremix.analysis import detect_bpm
+
+    for seconds in (0.05, 0.3, 0.6):
+        n = int(SR * seconds)
+        audio = np.random.default_rng(0).normal(0, 0.1, (2, n)).astype(np.float32)
+        assert detect_bpm(audio, SR) == 0.0
+
+
+def test_long_echo_keeps_its_tail_and_fades_out():
+    from easyremix.dsp import RemixSettings, _tail_seconds, process
+
+    s = RemixSettings(echo_mix=0.6, echo_delay=1.0, echo_feedback=0.7)
+    assert _tail_seconds(s) > 10
+    assert _tail_seconds(RemixSettings()) == 0.0
+    t = np.arange(SR) / SR
+    audio = np.stack([np.sin(2 * np.pi * 220 * t)] * 2).astype(np.float32) * 0.3
+    out = process(audio, SR, s)
+    assert out.shape[1] > audio.shape[1] + 3 * SR
+    assert abs(out[:, -1]).max() < 1e-3  # ends in silence, no click
+
+
+def test_parse_time_rejects_nonsense():
+    pytest.importorskip("tkinter")
+    from easyremix.gui import parse_time
+
+    assert parse_time("1:30") == 90 and parse_time("") == 0.0
+    for bad in ("-5", "0:-5", "nan", "inf", "abc"):
+        with pytest.raises(ValueError):
+            parse_time(bad)

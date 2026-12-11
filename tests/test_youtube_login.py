@@ -133,3 +133,96 @@ def test_real_browser_sign_in_flow(data_home):
     assert "\tLOGIN_INFO\tAFmm:test" in open(path).read()
     time.sleep(1)
     assert not window.ready()  # window closed after saving
+
+
+BOT = ("ERROR: [youtube] IWGnnE0S0I0: Sign in to confirm you’re not a bot. This helps protect our community. "
+       "Use --cookies-from-browser or --cookies for the authentication.")
+
+
+def _fake_ydl(monkeypatch, fail_times, message=BOT):
+    """yt-dlp stand-in: the first ``fail_times`` runs fail with ``message``; records every run's options."""
+    import yt_dlp
+
+    runs = []
+
+    class FakeYDL:
+        def __init__(self, opts):
+            runs.append(dict(opts))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download):
+            if len(runs) <= fail_times:
+                raise yt_dlp.utils.DownloadError(message)
+            return {"requested_downloads": [{"filepath": "video.mp4"}]}
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    return runs
+
+
+def _clients(run):
+    return (run.get("extractor_args") or {}).get("youtube", {}).get("player_client")
+
+
+def test_bot_check_tries_other_youtube_players_first(monkeypatch, tmp_path):
+    runs = _fake_ydl(monkeypatch, fail_times=2)
+    log = []
+    path = downloader.download("https://www.youtube.com/watch?v=IWGnnE0S0I0", str(tmp_path), on_log=log.append,
+                               sleep=lambda s: None)
+    assert path == "video.mp4"
+    assert [_clients(r) for r in runs] == [None, *downloader.YT_FALLBACK_CLIENTS[:2]]
+    assert any("not a bot - trying another way" in m for m in log)
+
+
+def test_bot_check_everywhere_asks_to_sign_in(monkeypatch, tmp_path):
+    runs = _fake_ydl(monkeypatch, fail_times=99)
+    with pytest.raises(downloader.DownloadFailed) as info:
+        downloader.download("https://youtu.be/IWGnnE0S0I0", str(tmp_path), sleep=lambda s: None)
+    exc = info.value
+    assert len(runs) == 1 + len(downloader.YT_FALLBACK_CLIENTS)  # every way once, no pointless restarts
+    assert exc.needs_login and not exc.resumable
+    assert "Options -> YouTube account -> Sign in" in exc.hint
+    assert "not a bot" in exc.details
+
+
+def test_bot_check_with_saved_login_retries_without_it_and_says_expired(monkeypatch, tmp_path):
+    runs = _fake_ydl(monkeypatch, fail_times=99)
+    cookies = tmp_path / "c.txt"
+    cookies.write_text("# Netscape HTTP Cookie File\n")
+    with pytest.raises(downloader.DownloadFailed) as info:
+        downloader.download("https://youtu.be/IWGnnE0S0I0", str(tmp_path), cookie_file=str(cookies),
+                            sleep=lambda s: None)
+    assert runs[0]["cookiefile"] == str(cookies)
+    assert all("cookiefile" not in r for r in runs[1:])
+    assert len(runs) == 2 + len(downloader.YT_FALLBACK_CLIENTS)
+    assert info.value.needs_login and "expired" in info.value.hint
+
+
+def test_other_sites_do_not_get_youtube_fallbacks(monkeypatch, tmp_path):
+    runs = _fake_ydl(monkeypatch, fail_times=99, message="ERROR: [TikTok] 1: Sign in to confirm you're not a bot")
+    with pytest.raises(downloader.DownloadFailed):
+        downloader.download("https://www.tiktok.com/@a/video/1", str(tmp_path), sleep=lambda s: None)
+    assert len(runs) == 1
+
+
+def test_age_check_is_not_a_bot_check():
+    msg = "ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users."
+    assert not downloader.is_bot_check(msg)
+    assert downloader.is_bot_check(BOT)
+    assert downloader.is_bot_check(BOT + " See the wiki page for usage and how to manage cookies")
+    assert downloader.is_bot_check("ERROR: [youtube] x: Sign in to confirm you're human. This helps protect")
+    exc = downloader.DownloadFailed.from_message(msg)
+    assert not exc.needs_login and "age-restricted" in exc.hint
+
+
+@pytest.mark.parametrize("url,yes", [
+    ("https://www.youtube.com/watch?v=x", True), ("https://youtu.be/x", True), ("https://m.youtube.com/shorts/x", True),
+    ("https://music.youtube.com/watch?v=x", True), ("https://www.tiktok.com/@a/video/1", False),
+    ("https://notyoutube.com/x", False), ("https://youtube.com.evil.example/x", False),
+])
+def test_is_youtube(url, yes):
+    assert downloader.is_youtube(url) is yes

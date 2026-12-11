@@ -5,6 +5,7 @@ button, things you rarely need are folded away, and every number explains itself
 """
 from __future__ import annotations
 
+import math
 import os
 import queue
 import subprocess
@@ -82,8 +83,12 @@ def parse_time(text: str) -> float:
         return 0.0
     if ":" in text:
         m, s = text.split(":", 1)
-        return int(m or 0) * 60 + float(s or 0)
-    return float(text)
+        value = int(m or 0) * 60 + float(s or 0)
+    else:
+        value = float(text)
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"not a time: {text}")
+    return value
 
 
 def short_path(path: str, keep: int = 2) -> str:
@@ -264,14 +269,22 @@ class App(ctk.CTk):
         if frac is not None:
             self.progress.set(max(0.0, min(1.0, frac)))
 
-    def run_task(self, label: str, work, on_done=None, on_error=None):
-        """Run ``work(progress)`` in a background thread; ``on_done(result)`` in the UI thread.
-
-        ``on_error(exc)`` (optional) also runs in the UI thread after the error was shown.
-        """
+    def ensure_idle(self) -> bool:
+        """False (and a short note) while another task runs."""
         if self._busy:
             messagebox.showinfo(APP_NAME, "Please wait, another task is still running.")
-            return
+            return False
+        return True
+
+    def run_task(self, label: str, work, on_done=None, on_error=None, title: str | None = None) -> bool:
+        """Run ``work(progress)`` in a background thread; ``on_done(result)`` in the UI thread.
+
+        ``on_error(exc)`` (optional) also runs in the UI thread after the error was shown;
+        errors with ``needs_login`` are not shown, ``on_error`` explains them itself.
+        ``title`` names the task in the error message. Returns False if another task runs.
+        """
+        if not self.ensure_idle():
+            return False
         self._busy = True
         self.set_status(label, 0)
 
@@ -284,38 +297,51 @@ class App(ctk.CTk):
                 self._queue.put(("done", on_done, result))
             except Exception as exc:  # report every failure to the user
                 traceback.print_exc()
-                self._queue.put(("error", label, exc, on_error))
+                self._queue.put(("error", title or label, exc, on_error))
 
         threading.Thread(target=runner, daemon=True).start()
+        return True
 
     def _poll_queue(self):
         try:
             while True:
-                item = self._queue.get_nowait()
-                kind = item[0]
-                if kind == "progress":
-                    self.set_status(item[2], item[1])
-                elif kind == "log":
-                    self._append_log(item[1])
-                elif kind == "done":
-                    self._busy = False
-                    self.set_status("Done.", 1)
-                    if item[1]:
-                        item[1](item[2])
-                elif kind == "error" and getattr(item[2], "cancelled", False):
-                    self._busy = False
-                    self.set_status("Cancelled.", 0)
-                    if item[3]:
-                        item[3](item[2])
-                elif kind == "error":
+                try:
+                    item = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._handle(item)
+                except Exception:  # one broken callback must not stop all later tasks
+                    traceback.print_exc()
                     self._busy = False
                     self.set_status("Something went wrong.", 0)
-                    messagebox.showerror(APP_NAME, f"{item[1].strip('. ')} failed:\n\n{item[2]}")
-                    if item[3]:
-                        item[3](item[2])
-        except queue.Empty:
-            pass
-        self.after(80, self._poll_queue)
+        finally:
+            self.after(80, self._poll_queue)
+
+    def _handle(self, item):
+        kind = item[0]
+        if kind == "progress":
+            self.set_status(item[2], item[1])
+        elif kind == "log":
+            self._append_log(item[1])
+        elif kind == "done":
+            self._busy = False
+            self.set_status("Done.", 1)
+            if item[1]:
+                item[1](item[2])
+        elif kind == "error" and getattr(item[2], "cancelled", False):
+            self._busy = False
+            self.set_status("Cancelled.", 0)
+            if item[3]:
+                item[3](item[2])
+        elif kind == "error":
+            self._busy = False
+            exc = item[2]
+            self.set_status("Something went wrong.", 0)
+            if not (getattr(exc, "needs_login", False) and item[3]):
+                messagebox.showerror(APP_NAME, f"{item[1].strip('. ')} failed:\n\n{exc}")
+            if item[3]:
+                item[3](exc)
 
     # ------------------------------------------------------------ tab 1: get (download / extract)
     def _build_get(self, tab):
@@ -600,6 +626,8 @@ class App(ctk.CTk):
         if saved_file:
             deliver(saved_file)
             return
+        if not self.ensure_idle():
+            return
         choice = self.get_choice
         audio_only = choice != "video"
         quality = self.quality_box.get()
@@ -622,7 +650,7 @@ class App(ctk.CTk):
                 return
             self._offer_youtube_sign_in(exc, lambda: self._share(app_name, url, saved_file))
 
-        self.run_task("Getting the video to share...", work, deliver, failed)
+        self.run_task("Getting the video to share...", work, deliver, failed, title="Getting the video")
 
     # --- the main action
     def start_get(self):
@@ -648,6 +676,8 @@ class App(ctk.CTk):
         self._download(url, choice)
 
     def _download(self, url, choice):
+        if not self.ensure_idle():
+            return
         audio_only = choice != "video"
         fmt = self.ex_fmt.get() if choice == "audio" else "mp3"
         quality = self.quality_box.get()
@@ -659,7 +689,7 @@ class App(ctk.CTk):
         cancel = self._show_cancel()
 
         def work(progress):
-            from .downloader import download
+            from .downloader import DownloadCancelled, download
 
             path = download(url, out_dir, audio_only=audio_only, quality=quality,
                             on_progress=progress, on_log=lambda m: self._queue.put(("log", m)),
@@ -673,6 +703,12 @@ class App(ctk.CTk):
                 except OSError:
                     pass
                 path = out
+            if cancel.is_set():  # pressed while converting: keep nothing
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                raise DownloadCancelled("Download cancelled.")
             return path
 
         def done(path):
@@ -699,7 +735,7 @@ class App(ctk.CTk):
                 self.set_status("Download paused - press Resume to continue.", None)
             self._offer_youtube_sign_in(exc, lambda: self._download(url, choice))
 
-        self.run_task("Starting download...", work, done, failed)
+        self.run_task("Starting download...", work, done, failed, title="Download")
 
     # --- Cancel button (shown while a download runs)
     def _show_cancel(self):
@@ -741,12 +777,29 @@ class App(ctk.CTk):
             self.yt_signin.pack(side="right")
 
     def _offer_youtube_sign_in(self, exc, retry):
-        """After a 'confirm you're not a bot' error: offer to sign in, then try again."""
-        low = str(exc).lower()
-        if "not a bot" not in low and "sign in" not in low and "cookie" not in low:
+        """After YouTube asked for a signed-in user: offer to sign in, then try again by itself."""
+        from . import ytlogin
+
+        again = ("Sign in now? A browser window opens; sign in there once and EasyRemix tries "
+                 "the download again by itself.")
+        if getattr(exc, "needs_login", False):
+            # one clear question instead of an error box followed by a second question
+            self._append_log(f"YouTube: {getattr(exc, 'details', '') or exc}")
+            if ytlogin.signed_in():
+                text = ("YouTube still asks to confirm that you are not a bot, so your saved YouTube "
+                        "sign-in has probably expired.\n\n" + again.replace("Sign in now", "Sign in again now"))
+            else:
+                text = ("YouTube asks to confirm that you are not a bot.\n\n"
+                        "It does this on some networks and VPNs. EasyRemix already tried every other way; "
+                        "this video only downloads when you are signed in to YouTube (you do this once).\n\n"
+                        + again)
+            if messagebox.askyesno(APP_NAME, text, icon="warning"):
+                self._youtube_sign_in(on_success=retry)
             return
-        if messagebox.askyesno(APP_NAME, "Sign in to YouTube now?\n\nA browser window opens; sign in there once "
-                                         "and EasyRemix will try the download again by itself."):
+        low = str(exc).lower()
+        if "youtube" not in low or ("sign in" not in low and "cookie" not in low):
+            return
+        if messagebox.askyesno(APP_NAME, again):
             self._youtube_sign_in(on_success=retry)
 
     def _youtube_sign_out(self):
@@ -850,8 +903,12 @@ class App(ctk.CTk):
     def _extract_file(self, src):
         fmt = self.ex_fmt.get()
         out = os.path.splitext(src)[0] + "." + fmt
-        if os.path.abspath(out) == os.path.abspath(src):
+        if os.path.abspath(out) == os.path.abspath(src) or os.path.exists(out):
             out = os.path.splitext(src)[0] + " (audio)." + fmt
+        n = 2
+        while os.path.exists(out):  # never replace a file that is already there
+            out = f"{os.path.splitext(src)[0]} (audio {n}).{fmt}"
+            n += 1
 
         def work(progress):
             progress(0.3, "Taking the audio out...")

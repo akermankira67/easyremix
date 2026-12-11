@@ -97,6 +97,8 @@ def detect_bpm(audio: np.ndarray, sr: int) -> float:
     mag = _stft_mag(x, n_fft, hop)
     logmag = np.log1p(10 * mag)
     flux = np.maximum(0.0, np.diff(logmag, axis=0)).sum(axis=1)
+    if len(flux) < 64:  # under ~1 s of sound: no tempo to find
+        return 0.0
     flux -= np.convolve(flux, np.ones(16) / 16, mode="same")  # remove slow trend
     flux = np.maximum(flux, 0)
     if flux.max() <= 0:

@@ -54,3 +54,16 @@ def test_every_app_has_a_web_fallback():
 
 def test_file_uri():
     assert share.file_uri("/tmp/a b.mp4") == "file:///tmp/a%20b.mp4"
+
+
+def test_android_version_code_always_goes_up():
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+    from android_version_code import version_code
+
+    history = ["0.3", "0.67", "0.69", "0.69.1", "0.69.5", "0.69.52", "0.7", "0.7.1", "0.71", "0.8", "1.0"]
+    codes = [version_code(v) for v in history]
+    assert codes == sorted(codes) and len(set(codes)) == len(codes)
+    assert version_code("0.69.52") == 10246952  # what python-for-android gave the last release
+    from easyremix import __version__
+
+    assert version_code(__version__) > 10246952

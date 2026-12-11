@@ -15,6 +15,7 @@ The app also runs on a desktop for testing: ``python main.py`` (needs kivy).
 """
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import threading
@@ -207,8 +208,12 @@ def parse_time(text: str) -> float:
         return 0.0
     if ":" in text:
         m, s = text.split(":", 1)
-        return int(m or 0) * 60 + float(s or 0)
-    return float(text)
+        value = int(m or 0) * 60 + float(s or 0)
+    else:
+        value = float(text)
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"not a time: {text}")
+    return value
 
 
 # ---------------------------------------------------------------- small widgets
@@ -562,16 +567,25 @@ class EasyRemixApp(App):
         self.busy = False
         self.progress.value = 1
         if on_done:
-            on_done(result)
+            try:
+                on_done(result)
+            except Exception as exc:  # an error here would close the whole app
+                traceback.print_exc()
+                self.set_status("Something went wrong.")
+                show_message("Something went wrong", str(exc) or exc.__class__.__name__)
 
     def _task_failed(self, exc, on_error):
         self.busy = False
         self.progress.value = 0
         self.set_status("Something went wrong.")
-        if on_error:
-            on_error(exc)
-        else:
-            show_message("Something went wrong", str(exc) or exc.__class__.__name__)
+        try:
+            if on_error:
+                on_error(exc)
+            else:
+                show_message("Something went wrong", str(exc) or exc.__class__.__name__)
+        except Exception as exc2:
+            traceback.print_exc()
+            show_message("Something went wrong", str(exc2) or exc2.__class__.__name__)
 
     # ------------------------------------------------------------ tab 1: get
     def _build_get(self):
